@@ -34,7 +34,7 @@ flowchart LR
         Server["cast_media.py\n(HTTP Server & Watchdog)"] --> Static
     end
 
-    subgraph Display["Lenovo Smart Display (192.168.1.54)"]
+    subgraph Display["Office Display (192.168.1.54)"]
         DashCast["DashCast Receiver (CAF App 84912283)"]
         DashCast --> DOM["Live Webview\n(10s In-Place DOM Polling)"]
         DashCast --> KeepAlive["ha-catt-fix.js + Silent Video Keep-Alive"]
@@ -112,6 +112,8 @@ flowchart LR
 ---
 
 ## Command Reference
+
+All launcher scripts and cast tools default to `Office Display`, which can be overridden via `DISPLAY_NAME` in `.env` or the `-d` / `--device` CLI flag.
 
 | Action | Command | Notes |
 | :--- | :--- | :--- |

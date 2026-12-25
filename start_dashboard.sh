@@ -12,6 +12,7 @@ export PATH="$HOME/.local/bin:$PWD/venv/bin:$PATH"
 # Parse arguments
 INCLUDE_VIDEO=false
 ROTATE=90
+CLI_DEVICE=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --video|-v)
@@ -29,20 +30,28 @@ while [ $# -gt 0 ]; do
                 ROTATE="$1"
             fi
             ;;
+        -d|--device)
+            shift
+            if [ -n "$1" ]; then
+                CLI_DEVICE="$1"
+            fi
+            ;;
     esac
     shift
 done
 
-# Terminate any previously running instances cleanly
-./stop_dashboard.sh --force > /dev/null 2>&1
-sleep 1
-
-# Extract domain and Cloudflare token from .env safely
+# Extract domain, Cloudflare token, and display config from .env safely
 if [ -f .env ]; then
     set -a
     source .env
     set +a
 fi
+
+DEVICE_NAME="${CLI_DEVICE:-${DISPLAY_NAME:-Office Display}}"
+
+# Terminate any previously running instances cleanly
+./stop_dashboard.sh --force -d "$DEVICE_NAME" > /dev/null 2>&1
+sleep 1
 
 if [ -n "$CADDY_CLOUDFLARE_API_TOKEN" ]; then
     export CLOUDFLARE_API_TOKEN=$CADDY_CLOUDFLARE_API_TOKEN
@@ -57,16 +66,16 @@ echo "----------------------------------------"
 echo "Starting dashboard cast at $(date)"
 echo "----------------------------------------"
 if [ "$INCLUDE_VIDEO" = true ]; then
-    echo "Video mode ENABLED (rotate=${ROTATE}deg)."
-    setsid ./venv/bin/python3 -u ./cast_media.py -d "Lenovo Smart Display" \
+    echo "Video mode ENABLED (rotate=${ROTATE}deg, device=${DEVICE_NAME})."
+    setsid ./venv/bin/python3 -u ./cast_media.py -d "$DEVICE_NAME" \
         --left "https://dashboard.luna-strategy.com/account_status.html" \
         --right "output/usage_report.html" \
         --bottom-right /bloomberg_tv \
         --ratio 60:40 \
         --rotate "$ROTATE" > logs/cast_media.log 2>&1 < /dev/null &
 else
-    echo "Video mode DISABLED (portrait rotate=${ROTATE}deg; pass --landscape or --rotate 270 to adjust)."
-    setsid ./venv/bin/python3 -u ./cast_media.py -d "Lenovo Smart Display" \
+    echo "Video mode DISABLED (portrait rotate=${ROTATE}deg, device=${DEVICE_NAME}; pass --landscape or --rotate 270 to adjust)."
+    setsid ./venv/bin/python3 -u ./cast_media.py -d "$DEVICE_NAME" \
         --top "https://dashboard.luna-strategy.com/account_status.html" \
         --bottom "output/usage_report.html" \
         --ratio 91:9 \

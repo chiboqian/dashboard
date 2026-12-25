@@ -7,8 +7,25 @@ export PATH="$HOME/.local/bin:$PWD/venv/bin:$PATH"
 
 echo "Stopping dashboard..."
 
+FORCE=false
+CLI_DEVICE=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --force)
+            FORCE=true
+            ;;
+        -d|--device)
+            shift
+            if [ -n "$1" ]; then
+                CLI_DEVICE="$1"
+            fi
+            ;;
+    esac
+    shift
+done
+
 # If in election mode and not forced, do not stop (e.g. from scheduled 22:00 Dagu cron)
-if [ -f .election_mode ] && [ "$1" != "--force" ] && [ "$(basename "$0")" != "stop_election.sh" ]; then
+if [ -f .election_mode ] && [ "$FORCE" != true ] && [ "$(basename "$0")" != "stop_election.sh" ]; then
     echo "Election night mode active (.election_mode exists). Skipping scheduled auto-stop."
     exit 0
 fi
@@ -40,15 +57,20 @@ rm -f .cast_media.pid
 # 2. Directly verify Chromecast app state:
 # If cast_media.py had previously crashed/disconnected, or failed to quit DashCast,
 # send an explicit quit_app to the smart display so it returns to Backdrop.
-DEVICE_NAME="Lenovo Smart Display"
+if [ -f .env ]; then
+    set -a
+    source .env
+    set +a
+fi
+DEVICE_NAME="${CLI_DEVICE:-${DISPLAY_NAME:-Office Display}}"
 PYTHON_BIN="./venv/bin/python3"
 if [ ! -x "$PYTHON_BIN" ]; then
     PYTHON_BIN="python3"
 fi
 
-timeout 6s "$PYTHON_BIN" -c '
+DEVICE_NAME="$DEVICE_NAME" timeout 6s "$PYTHON_BIN" -c '
 import pychromecast, os
-device = "'"$DEVICE_NAME"'"
+device = os.environ.get("DEVICE_NAME", "Office Display")
 try:
     chromecasts, browser = pychromecast.get_listed_chromecasts(friendly_names=[device], timeout=3)
     if chromecasts:

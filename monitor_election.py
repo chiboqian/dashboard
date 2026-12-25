@@ -32,6 +32,7 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(line_buffering=True)
 
 import fetch_elections
+from display_config import get_display_name
 
 running = True
 cast_proc = None
@@ -111,7 +112,7 @@ def main():
     parser.add_argument("--interval", "-i", type=int, default=45, help="Refresh interval in seconds (default: 45)")
     parser.add_argument("--once", action="store_true", help="Run once and exit (e.g. for testing)")
     parser.add_argument("--cast", action="store_true", help="Also start and manage cast_media.py for smart display")
-    parser.add_argument("--device", "-d", default="Lenovo Smart Display", help="Cast device name (default: 'Lenovo Smart Display')")
+    parser.add_argument("--device", "-d", default=get_display_name(), help="Cast device name (default: DISPLAY_NAME from .env or 'Office Display')")
     parser.add_argument("--port", "-p", type=int, default=8888, help="Local HTTP port for casting (default: 8888)")
     args = parser.parse_args()
     

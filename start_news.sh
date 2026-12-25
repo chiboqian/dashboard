@@ -8,8 +8,9 @@ mkdir -p output logs
 # Ensure user binaries (~/.local/bin for claude, agy) and project venv are in PATH
 export PATH="$HOME/.local/bin:$PWD/venv/bin:$PATH"
 
-# Parse arguments (default: portrait 90deg to match Lenovo Smart Display upright)
+# Parse arguments (default: portrait 90deg to match Office Display upright)
 ROTATE=90
+CLI_DEVICE=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --landscape)
@@ -24,20 +25,28 @@ while [ $# -gt 0 ]; do
                 ROTATE="$1"
             fi
             ;;
+        -d|--device)
+            shift
+            if [ -n "$1" ]; then
+                CLI_DEVICE="$1"
+            fi
+            ;;
     esac
     shift
 done
 
-# Terminate any previously running instances cleanly
-./stop_dashboard.sh > /dev/null 2>&1
-sleep 1
-
-# Extract domain and Cloudflare token from .env safely
+# Extract domain, Cloudflare token, and display config from .env safely
 if [ -f .env ]; then
     set -a
     source .env
     set +a
 fi
+
+DEVICE_NAME="${CLI_DEVICE:-${DISPLAY_NAME:-Office Display}}"
+
+# Terminate any previously running instances cleanly
+./stop_dashboard.sh -d "$DEVICE_NAME" > /dev/null 2>&1
+sleep 1
 
 if [ -n "$CADDY_CLOUDFLARE_API_TOKEN" ]; then
     export CLOUDFLARE_API_TOKEN=$CADDY_CLOUDFLARE_API_TOKEN
@@ -69,14 +78,14 @@ echo $! > .news_fetcher.pid
 
 # 3. Start cast_media streaming news_dashboard.html
 echo "----------------------------------------"
-echo "Starting news display cast at $(date)"
+echo "Starting news display cast to $DEVICE_NAME at $(date)"
 echo "----------------------------------------"
 if [ -n "$PUBLIC_URL" ]; then
-    setsid "$PYTHON_BIN" -u ./cast_media.py -d "Lenovo Smart Display" \
+    setsid "$PYTHON_BIN" -u ./cast_media.py -d "$DEVICE_NAME" \
         "output/news_dashboard.html" \
         --public-url "$PUBLIC_URL" > logs/cast_media.log 2>&1 < /dev/null &
 else
-    setsid "$PYTHON_BIN" -u ./cast_media.py -d "Lenovo Smart Display" \
+    setsid "$PYTHON_BIN" -u ./cast_media.py -d "$DEVICE_NAME" \
         "output/news_dashboard.html" > logs/cast_media.log 2>&1 < /dev/null &
 fi
 echo $! > .cast_media.pid
