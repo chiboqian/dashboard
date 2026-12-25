@@ -14,7 +14,9 @@ import re
 import argparse
 import email.utils
 from datetime import datetime, timezone
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import concurrent.futures
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -23,58 +25,67 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 OUTPUT_HTML = os.path.join(OUTPUT_DIR, "news_dashboard.html")
 OUTPUT_JSON = os.path.join(OUTPUT_DIR, "news_data.json")
 
+# Publishers accepted from Google News for the markets panel
+MARKET_PUBLISHERS = {
+    "Reuters", "Bloomberg", "WSJ", "Financial Times", "CNBC", "AP", "Barron's",
+    "MarketWatch", "The Economist", "New York Times", "Washington Post", "Axios",
+    "BBC", "CNN", "NPR", "Politico", "Fox Business", "CBS News", "NBC News", "ABC News",
+}
+
+MARKETS_SEARCH_URL = "https://news.google.com/rss/search?" + urllib.parse.urlencode({
+    "q": "when:1d (site:reuters.com OR site:bloomberg.com OR site:wsj.com OR site:ft.com "
+         "OR site:cnbc.com OR site:apnews.com OR site:barrons.com) "
+         "(stocks OR markets OR economy OR Fed OR inflation OR earnings)",
+    "hl": "en-US", "gl": "US", "ceid": "US:en",
+})
+
+# "google" feeds carry the real publisher in <source> and list related
+# headlines (not a summary) in <description>.
 FEEDS = [
     # Markets & Financial
-    {
-        "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
-        "source": "CNBC",
-        "category": "markets",
-        "badge_color": "#0284c7"
-    },
-    {
-        "url": "https://feeds.content.dowjones.io/public/rss/mw_topstories",
-        "source": "MarketWatch",
-        "category": "markets",
-        "badge_color": "#10b981"
-    },
-    {
-        "url": "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en",
-        "source": "Bloomberg / WSJ",
-        "category": "markets",
-        "badge_color": "#8b5cf6"
-    },
-    {
-        "url": "https://news.google.com/rss/search?q=when:24h+(stocks+OR+market+OR+finance)&hl=en-US&gl=US&ceid=US:en",
-        "source": "Markets Wire",
-        "category": "markets",
-        "badge_color": "#d4af37"
-    },
-    {
-        "url": "https://www.cnbc.com/id/15839069/device/rss/rss.html",
-        "source": "CNBC Investing",
-        "category": "markets",
-        "badge_color": "#0284c7"
-    },
+    {"url": "https://www.cnbc.com/id/100003114/device/rss/rss.html", "source": "CNBC", "category": "markets"},
+    {"url": "https://feeds.content.dowjones.io/public/rss/mw_topstories", "source": "MarketWatch", "category": "markets"},
+    {"url": "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain", "source": "WSJ", "category": "markets"},
+    {"url": "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en",
+     "source": "Google Business", "category": "markets", "google": True, "publishers": MARKET_PUBLISHERS},
+    {"url": MARKETS_SEARCH_URL,
+     "source": "Google Markets", "category": "markets", "google": True, "publishers": MARKET_PUBLISHERS},
     # World News
-    {
-        "url": "http://feeds.bbci.co.uk/news/world/rss.xml",
-        "source": "BBC",
-        "category": "world",
-        "badge_color": "#ef4444"
-    },
-    {
-        "url": "https://news.google.com/rss/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNRGx1YlY4U0FtVnVHZ0pWVXlnQVAB?hl=en-US&gl=US&ceid=US:en",
-        "source": "Reuters / AP",
-        "category": "world",
-        "badge_color": "#f97316"
-    },
-    {
-        "url": "https://feeds.npr.org/1004/rss.xml",
-        "source": "NPR",
-        "category": "world",
-        "badge_color": "#06b6d4"
-    }
+    {"url": "https://feeds.bbci.co.uk/news/world/rss.xml", "source": "BBC", "category": "world"},
+    {"url": "https://news.google.com/rss/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNRGx1YlY4U0FtVnVHZ0pWVXlnQVAB?hl=en-US&gl=US&ceid=US:en",
+     "source": "Google World", "category": "world", "google": True},
+    {"url": "https://feeds.npr.org/1004/rss.xml", "source": "NPR", "category": "world"},
 ]
+
+PUBLISHER_ALIASES = {
+    "bloomberg.com": "Bloomberg", "the wall street journal": "WSJ", "wsj.com": "WSJ",
+    "ap news": "AP", "associated press": "AP", "bbc news": "BBC", "barrons.com": "Barron's",
+    "the new york times": "New York Times", "the washington post": "Washington Post",
+    "euronews.com": "Euronews", "dw.com": "DW", "ft.com": "Financial Times",
+}
+
+PUBLISHER_COLORS = {
+    "CNBC": "#38bdf8", "MarketWatch": "#10b981", "WSJ": "#a78bfa", "Bloomberg": "#c084fc",
+    "Reuters": "#f97316", "AP": "#fb7185", "BBC": "#ef4444", "NPR": "#06b6d4",
+    "Financial Times": "#fda4af", "Barron's": "#d4af37",
+}
+DEFAULT_BADGE_COLOR = "#94a3b8"
+
+MAX_ITEMS_PER_PANEL = 15
+MAX_AGE_HOURS = 36
+
+# Quote pages, stock-pick listicles and advice columns
+JUNK_PATTERNS = re.compile("|".join([
+    r"stock price, news, quote", r"stock quote", r"price, news, quote",
+    r"^\W*\d+\s+(?:[\w()&'’.-]+\s+){0,6}(?:stocks?|etfs?|funds?)\b",
+    r"\b\d+\s+(?:[\w()&'’.-]+\s+){0,4}stocks?\s+(?:to|that|with|for|you|under)\b",
+    r"stocks? to (?:buy|watch|own|double up)", r"make you rich", r"unanimous buy",
+    r"how to trade it", r"moneyist", r"what's open and closed", r"no precious metals market report",
+    r"^[‘'“\"]?(?:I|I[’']m|I[’']ve|My|We|We[’']re)\s.*\?",
+    r"^[‘“].*[’”]:?\s+(?:I|My|We|Should I|Do I|Am I)\b",
+    r"\b(?:should|do|can|am) I\b.*\?", r"^is it (?:fair|ok|okay|wrong|rude)\b",
+    r"property portfolio", r"^photos?:",
+]), re.IGNORECASE)
 
 INDEX_SYMBOLS = [
     # US Stock Indexes
@@ -120,17 +131,35 @@ def get_cached_indexes():
             pass
     return []
 
+def previous_close(result):
+    """Close of the session before the one regularMarketPrice belongs to.
+
+    chartPreviousClose is unreliable here: for some symbols (VIX, futures, yields)
+    Yahoo returns the current price, which shows up as a false 0.00% change.
+    """
+    meta = result["meta"]
+    closes = result.get("indicators", {}).get("quote", [{}])[0].get("close") or []
+    bars = [(t, c) for t, c in zip(result.get("timestamp") or [], closes) if c is not None]
+    if not bars:
+        return None
+    # Compare by exchange-local day: Yahoo can return two bars for the latest session
+    offset = meta.get("gmtoffset", 0)
+    market_day = (meta.get("regularMarketTime", bars[-1][0]) + offset) // 86400
+    earlier = [c for t, c in bars if (t + offset) // 86400 < market_day]
+    return earlier[-1] if earlier else None
+
 def fetch_single_index(cfg):
     symbol = cfg["symbol"]
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?interval=1d"
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?interval=1d&range=5d"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            meta = data["chart"]["result"][0]["meta"]
+            result = data["chart"]["result"][0]
+            meta = result["meta"]
             price = meta.get("regularMarketPrice")
-            prev = meta.get("chartPreviousClose") or meta.get("previousClose")
+            prev = previous_close(result)
             if price is None:
                 return None
             prev = prev if prev else price
@@ -140,7 +169,7 @@ def fetch_single_index(cfg):
             fmt = cfg.get("format", "{:,.2f}")
             price_str = fmt.format(price)
             if cfg.get("is_yield"):
-                chg_str = f"{chg:+.2f}%"
+                chg_str = f"{chg * 100:+.1f}bp"
             elif price >= 1000:
                 chg_str = f"{chg:+,.1f}"
             else:
@@ -198,10 +227,33 @@ def clean_text(raw):
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
-def strip_source_suffix(title):
-    # Removes trailing source markers like "- The Wall Street Journal", "- BBC News", "- The Guardian", etc.
-    title = re.sub(r"\s+[-–|]\s+([A-Za-z0-9\s.']{2,30})$", "", title).strip()
-    return re.sub(r"\s*-\s*(BBC|Reuters|The Wall Street Journal|WSJ|CNBC|Yahoo Finance|AP News|MarketWatch|NPR|Bloomberg|CNN|The Guardian|Forbes|Financial Times).*$", "", title, flags=re.IGNORECASE).strip()
+def normalize_publisher(name):
+    name = clean_text(name)
+    return PUBLISHER_ALIASES.get(name.lower(), name)
+
+def shorten(text, limit=180):
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+
+STOPWORDS = set("""a an the and or but of to in on at for from by with as is are was were be been it its
+this that his her their he she they who will would could can may has have had not no new says say said
+after before over into amid up down out about than more most what why how when where year day us u s""".split())
+
+def title_tokens(title):
+    words = re.findall(r"[a-z0-9]+", re.sub(r"[’']s\b|[’']", "", title.lower()))
+    tokens = set()
+    for w in words:
+        if w in STOPWORDS or len(w) < 2:
+            continue
+        if len(w) > 4:
+            w = re.sub(r"(?:ing|ed|es|s)$", "", w)
+        tokens.add(w[:7])
+    return tokens
+
+def same_story(a, b):
+    shared = len(a & b)
+    return shared >= 3 and shared / min(len(a), len(b)) >= 0.5
 
 def format_relative_time(dt_utc):
     now = datetime.now(timezone.utc)
@@ -219,73 +271,106 @@ def format_relative_time(dt_utc):
         dt_local = dt_utc.astimezone()
         return dt_local.strftime("%b %d, %I:%M %p")
 
+def parse_item(item, feed_cfg):
+    """Turn one RSS <item> into a story dict, or None if it should be skipped."""
+    title = clean_text(item.findtext("title"))
+    source = feed_cfg["source"]
+    related = []
+    desc = ""
+    if feed_cfg.get("google"):
+        raw_source = clean_text(item.findtext("source"))
+        if raw_source:
+            title = title.removesuffix(f" - {raw_source}").strip()
+            source = normalize_publisher(raw_source)
+        allowed = feed_cfg.get("publishers")
+        if allowed and source not in allowed:
+            return None
+        links = re.findall(r"<a [^>]*>(.*?)</a>", item.findtext("description") or "", re.DOTALL)
+        related = [clean_text(t) for t in links]
+    else:
+        desc = clean_text(item.findtext("description"))
+        if title.lower() in desc.lower():
+            desc = ""
+        desc = shorten(desc)
+
+    if len(title) < 10 or JUNK_PATTERNS.search(title):
+        return None
+
+    try:
+        dt = email.utils.parsedate_to_datetime(item.findtext("pubDate"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+    ts = min(dt.timestamp(), time.time())
+    if time.time() - ts > MAX_AGE_HOURS * 3600:
+        return None
+
+    return {
+        "title": title,
+        "desc": desc,
+        "source": source,
+        "category": feed_cfg["category"],
+        "badge_color": PUBLISHER_COLORS.get(source, DEFAULT_BADGE_COLOR),
+        "timestamp": ts,
+        "time_str": format_relative_time(datetime.fromtimestamp(ts, timezone.utc)),
+        "link": item.findtext("link") or "",
+        "related": related,
+    }
+
 def parse_single_feed(feed_cfg):
-    items = []
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
         req = urllib.request.Request(feed_cfg["url"], headers=headers)
         with urllib.request.urlopen(req, timeout=10) as resp:
-            content = resp.read()
-            import xml.etree.ElementTree as ET
-            root = ET.fromstring(content)
-            for item in root.findall(".//item")[:20]:
-                title = clean_text(item.findtext("title"))
-                clean_t = strip_source_suffix(title)
-                if not clean_t or len(clean_t) < 10:
-                    continue
-                
-                desc = clean_text(item.findtext("description"))
-                if desc and clean_t.lower() in desc.lower():
-                    # If description just repeats headline, truncate or remove
-                    desc = desc.replace(clean_t, "").strip()
-                
-                if len(desc) > 180:
-                    desc = desc[:177] + "..."
-                
-                pub_date = item.findtext("pubDate")
-                ts = time.time()
-                rel_time = "Recent"
-                if pub_date:
-                    try:
-                        dt = email.utils.parsedate_to_datetime(pub_date)
-                        ts = dt.timestamp()
-                        rel_time = format_relative_time(dt)
-                    except Exception:
-                        pass
-                
-                link = item.findtext("link") or ""
-                
-                items.append({
-                    "title": clean_t,
-                    "desc": desc,
-                    "source": feed_cfg["source"],
-                    "category": feed_cfg["category"],
-                    "badge_color": feed_cfg["badge_color"],
-                    "timestamp": ts,
-                    "time_str": rel_time,
-                    "link": link
-                })
+            root = ET.fromstring(resp.read())
     except Exception as e:
-        # Silently fail single feed without stopping others
-        pass
+        print(f"WARNING: feed '{feed_cfg['source']}' failed: {e}")
+        return []
+    entries = root.findall(".//item")[:40]
+    items = [it for it in (parse_item(e, feed_cfg) for e in entries) if it]
+    if not items:
+        print(f"WARNING: feed '{feed_cfg['source']}' gave no usable items ({len(entries)} received)")
     return items
 
-def deduplicate_and_sort(items):
-    seen_titles = set()
-    deduped = []
-    
-    # Sort first by timestamp descending
-    items.sort(key=lambda x: x["timestamp"], reverse=True)
-    
-    for it in items:
-        # Simple title simplification for collision detection
-        norm = re.sub(r"[^a-zA-Z0-9]", "", it["title"].lower())[:45]
-        if norm in seen_titles:
-            continue
-        seen_titles.add(norm)
-        deduped.append(it)
-        
-    return deduped
+def merge_stories(items):
+    """Group items covering the same story; keep the best headline of each group."""
+    groups = []
+    for it in sorted(items, key=lambda x: x["timestamp"], reverse=True):
+        tokens = title_tokens(it["title"])
+        related = [title_tokens(t) for t in it["related"]]
+        for g in groups:
+            if any(same_story(tokens, t) for t in g["tokens"]) or any(same_story(g["tokens"][0], t) for t in related):
+                break
+        else:
+            g = {"items": [], "tokens": []}
+            groups.append(g)
+        g["items"].append(it)
+        g["tokens"].append(tokens)
+        g["tokens"].extend(related)
+
+    stories = []
+    for g in groups:
+        members = g["items"]
+        # Prefer the newest headline that has a real summary
+        best = next((m for m in members if m["desc"]), members[0])
+        votes = [m["category"] for m in members]
+        story = {k: v for k, v in best.items() if k != "related"}
+        story["category"] = max(("world", "markets"), key=votes.count)
+        story["outlets"] = len({m["source"] for m in members})
+        stories.append(story)
+    return stories
+
+def select_panel(stories, category):
+    """Newest stories first, led by the most widely covered recent one."""
+    panel = sorted((s for s in stories if s["category"] == category),
+                   key=lambda s: s["timestamp"], reverse=True)
+    if not panel:
+        return []
+    now = time.time()
+    lead = max(panel, key=lambda s: s["outlets"] - (now - s["timestamp"]) / 3600 / 6)
+    rest = [s for s in panel if s is not lead]
+    return [lead] + rest[:MAX_ITEMS_PER_PANEL - 1]
 
 def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotate=90):
     if indexes is None:
@@ -314,13 +399,16 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
 
     def render_items(items):
         html_cards = []
-        for it in items:
+        for i, it in enumerate(items):
+            lead = i == 0
+            lead_tag = '<span class="lead-tag">Top story</span>' if lead else ""
+            outlets = f'<span class="outlets">{it["outlets"]} outlets</span>' if it.get("outlets", 1) > 1 else ""
             desc_html = f'<div class="card-desc">{html.escape(it["desc"])}</div>' if it["desc"] else ""
             card = f"""
-            <div class="news-card">
+            <div class="news-card{' lead' if lead else ''}">
                 <div class="card-meta">
-                    <span class="source-badge" style="background: {it['badge_color']}20; color: {it['badge_color']}; border: 1px solid {it['badge_color']}50;">{it['source']}</span>
-                    <span class="card-time">{it['time_str']}</span>
+                    <div class="meta-left">{lead_tag}<span class="source-badge" style="background: {it['badge_color']}20; color: {it['badge_color']}; border: 1px solid {it['badge_color']}50;">{html.escape(it['source'])}</span>{outlets}</div>
+                    <span class="card-time" data-ts="{it['timestamp']:.0f}">{it['time_str']}</span>
                 </div>
                 <div class="card-title">{html.escape(it['title'])}</div>
                 {desc_html}
@@ -623,6 +711,7 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
         .column-header {{
             background: rgba(13, 18, 29, 0.95);
             padding: 10px 20px;
+            border-top: 4px solid var(--accent);
             border-bottom: 2px solid var(--border-color);
             display: flex;
             align-items: center;
@@ -666,6 +755,22 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
             padding: 16px 20px;
         }}
 
+        /* Bottom fade as an overlay: cheaper than a mask over moving content */
+        .scroll-viewport::after {{
+            content: "";
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            height: 48px;
+            background: linear-gradient(to bottom, transparent, var(--bg-color));
+            z-index: 5;
+        }}
+
+        .reel {{
+            will-change: transform;
+        }}
+
         .cards-track {{
             display: flex;
             flex-direction: column;
@@ -690,7 +795,7 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
         }}
 
         .source-badge {{
-            font-size: 0.75rem;
+            font-size: 0.8rem;
             font-weight: 700;
             padding: 2px 8px;
             border-radius: 4px;
@@ -699,7 +804,7 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
         }}
 
         .card-time {{
-            font-size: 0.8rem;
+            font-size: 0.85rem;
             color: var(--text-secondary);
             font-weight: 500;
             font-family: monospace;
@@ -708,15 +813,47 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
         .card-title {{
             font-size: 1.25rem;
             font-weight: 700;
-            line-height: 1.35;
+            line-height: 1.3;
             color: #f1f5f9;
             margin-bottom: 6px;
         }}
 
         .card-desc {{
-            font-size: 0.95rem;
-            line-height: 1.45;
+            font-size: 1rem;
+            line-height: 1.4;
             color: #94a3b8;
+        }}
+
+        .meta-left {{
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }}
+
+        .lead-tag {{
+            font-size: 0.8rem;
+            font-weight: 800;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+            padding: 2px 8px;
+            border-radius: 4px;
+            background: #f8fafc;
+            color: #07090e;
+        }}
+
+        .outlets {{
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+        }}
+
+        .news-card.lead {{
+            background: #16213a;
+            border-color: #3b4f78;
+        }}
+
+        .news-root .news-card.lead .card-title {{
+            font-size: 1.55rem;
+            line-height: 1.22;
         }}
 
         /* Portrait Mode Layout (800x1280 stacked Markets & World feeds) */
@@ -757,13 +894,14 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
             flex-direction: column;
         }}
 
-        .news-root.portrait .column {{
-            border-right: none;
-            border-bottom: 2px solid var(--border-color);
+        .news-root.portrait main {{
+            gap: 14px;
+            background: #000;
         }}
 
-        .news-root.portrait .column:last-child {{
-            border-bottom: none;
+        .news-root.portrait .column {{
+            border-right: none;
+            background: var(--bg-color);
         }}
 
         .news-root.portrait .column-header {{
@@ -783,11 +921,11 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
         }}
 
         .news-root.portrait .card-title {{
-            font-size: 1.15rem;
+            font-size: 1.3rem;
         }}
 
         .news-root.portrait .card-desc {{
-            font-size: 0.9rem;
+            font-size: 1rem;
         }}
     </style>
     <!-- Ha-catt fix to maintain DashCast keep-alive natively -->
@@ -818,7 +956,7 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
             <span>INDEXES</span>
         </div>
         <div class="ticker-viewport">
-            <div class="ticker-track">
+            <div class="ticker-track" id="ticker-track">
                 {indexes_cards}
                 {indexes_cards}
             </div>
@@ -827,12 +965,12 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
 
     <main>
         <!-- Left: Markets -->
-        <section class="column">
+        <section class="column" style="--accent: var(--market-accent)">
             <div class="column-header">
                 <div class="col-title markets">
                     <span>📈</span> MARKETS & FINANCE
                 </div>
-                <div class="col-count">{len(markets)} HEADLINES</div>
+                <div class="col-count" id="count-markets">{len(markets)} HEADLINES</div>
             </div>
             <div class="scroll-viewport" id="viewport-markets">
                 <div class="cards-track" id="track-markets">
@@ -842,12 +980,12 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
         </section>
 
         <!-- Right: World -->
-        <section class="column">
+        <section class="column" style="--accent: var(--world-accent)">
             <div class="column-header">
                 <div class="col-title world">
                     <span>🌍</span> WORLD & GEOPOLITICS
                 </div>
-                <div class="col-count">{len(world)} HEADLINES</div>
+                <div class="col-count" id="count-world">{len(world)} HEADLINES</div>
             </div>
             <div class="scroll-viewport" id="viewport-world">
                 <div class="cards-track" id="track-world">
@@ -859,7 +997,7 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
     </div>
 
     <script>
-        // 1. Live Digital Clock (EDT)
+        // 1. Live Digital Clock (Eastern)
         function updateClock() {{
             const now = new Date();
             const timeStr = now.toLocaleTimeString('en-US', {{
@@ -867,7 +1005,8 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
                 hour: '2-digit',
                 minute: '2-digit',
                 second: '2-digit',
-                hour12: true
+                hour12: true,
+                timeZoneName: 'short'
             }});
             const dateStr = now.toLocaleDateString('en-US', {{
                 timeZone: 'America/New_York',
@@ -875,64 +1014,116 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
                 month: 'short',
                 day: 'numeric'
             }});
-            document.getElementById('live-clock').textContent = timeStr + ' EDT';
+            document.getElementById('live-clock').textContent = timeStr;
             document.getElementById('live-date').textContent = dateStr;
         }}
         setInterval(updateClock, 1000);
         updateClock();
 
-        // 2. Smooth Continuous Auto-Scroll Engine
-        function setupScroller(viewportId, trackId, speed) {{
-            const viewport = document.getElementById(viewportId);
-            const track = document.getElementById(trackId);
-            if (!viewport || !track) return;
+        // 2. Relative times, kept current between data refreshes
+        function updateAges() {{
+            const now = Date.now() / 1000;
+            document.querySelectorAll('.card-time[data-ts]').forEach(el => {{
+                const mins = Math.floor((now - Number(el.dataset.ts)) / 60);
+                const text = mins < 1 ? 'Just now'
+                    : mins < 60 ? mins + 'm ago'
+                    : mins < 1440 ? Math.floor(mins / 60) + 'h ago'
+                    : Math.floor(mins / 1440) + 'd ago';
+                if (el.textContent !== text) el.textContent = text;
+            }});
+        }}
+        setInterval(updateAges, 30000);
 
-            // Clone track nodes for infinite seamless wrap-around loop
+        // 3. Continuous glide. A transform animation runs on the compositor with
+        // sub-pixel steps, so it stays smooth on the display's slow CPU.
+        // Speeds differ clearly so the panels read as two separate lists.
+        const PX_PER_SECOND = {{ markets: 28, world: 20 }};
+        const pending = {{}};
+
+        function setupScroller(name) {{
+            const viewport = document.getElementById('viewport-' + name);
+            const track = document.getElementById('track-' + name);
+            const gapPx = parseFloat(getComputedStyle(track).rowGap) || 16;
+            const reel = document.createElement('div');
+            reel.className = 'reel';
+            track.parentNode.insertBefore(reel, track);
             const clone = track.cloneNode(true);
-            clone.id = trackId + "-clone";
-            const gapPx = parseFloat(getComputedStyle(track).rowGap || getComputedStyle(track).gap) || 16;
-            clone.style.marginTop = gapPx + "px";
-            track.parentNode.appendChild(clone);
+            clone.removeAttribute('id');
+            clone.style.marginTop = gapPx + 'px';
+            reel.append(track, clone);
 
-            let pos = 0;
-            let isPaused = false;
+            let anim = null;
+            let distance = 0;
+            let staged = null;
 
-            viewport.addEventListener('mouseenter', () => isPaused = true);
-            viewport.addEventListener('mouseleave', () => isPaused = false);
-            viewport.addEventListener('touchstart', () => isPaused = true);
-            viewport.addEventListener('touchend', () => isPaused = false);
-
-            function step() {{
-                if (!isPaused) {{
-                    pos += speed;
-                    const trackHeight = track.offsetHeight + gapPx;
-                    if (pos >= trackHeight) {{
-                        pos = 0;
-                    }}
-                    viewport.scrollTop = pos;
-                }}
-                requestAnimationFrame(step);
+            // Load new headlines into the copy while it is still off screen, so they
+            // glide in from below rather than changing under the reader.
+            function stage() {{
+                if (!pending[name] || staged) return;
+                const pos = anim ? anim.effect.getComputedTiming().progress * distance : 0;
+                if (anim && pos + viewport.clientHeight >= distance) return;
+                staged = pending[name];
+                delete pending[name];
+                clone.innerHTML = staged.cards;
+                updateAges();
             }}
-            requestAnimationFrame(step);
+
+            function run() {{
+                if (staged) {{
+                    track.innerHTML = staged.cards;
+                    document.getElementById('count-' + name).textContent = staged.count;
+                    staged = null;
+                    updateAges();
+                }}
+                if (anim) anim.cancel();
+                anim = null;
+                const fits = track.offsetHeight <= viewport.clientHeight;
+                clone.style.display = fits ? 'none' : '';
+                if (fits) {{
+                    stage();
+                    setTimeout(run, 5000);
+                    return;
+                }}
+                distance = track.offsetHeight + gapPx;
+                anim = reel.animate(
+                    [{{ transform: 'translate3d(0, 0, 0)' }},
+                     {{ transform: 'translate3d(0, ' + -distance + 'px, 0)' }}],
+                    {{ duration: distance / PX_PER_SECOND[name] * 1000, easing: 'linear', fill: 'forwards' }}
+                );
+                anim.onfinish = run;
+            }}
+
+            run();
+            setInterval(stage, 1000);
         }}
 
-        // Slightly different speeds so columns feel independent and dynamic
         window.addEventListener('load', () => {{
-            setupScroller('viewport-markets', 'track-markets', 0.65);
-            setupScroller('viewport-world', 'track-world', 0.58);
+            updateAges();
+            setupScroller('markets');
+            setupScroller('world');
         }});
 
-        // 3. Auto-Refresh: Check for fresh headlines and indexes every 60s
+        // 4. In-place refresh: re-read this page every 60s and lift out the new content
         setInterval(() => {{
-            fetch('/news_data.json?t=' + Date.now())
-                .then(r => r.json())
-                .then(data => {{
-                    if (data && data.updated_ts) {{
-                        const pageTs = {time.time()};
-                        if (data.updated_ts > pageTs + 45) {{
-                            // Reload page smoothly to incorporate new items
-                            window.location.reload();
+            fetch(window.location.pathname + '?t=' + Date.now(), {{ cache: 'no-store' }})
+                .then(r => {{
+                    if (!r.ok) throw new Error(r.status);
+                    return r.text();
+                }})
+                .then(text => {{
+                    const doc = new DOMParser().parseFromString(text, 'text/html');
+                    for (const name of ['markets', 'world']) {{
+                        const track = doc.getElementById('track-' + name);
+                        if (track && track.children.length) {{
+                            pending[name] = {{
+                                cards: track.innerHTML,
+                                count: doc.getElementById('count-' + name).textContent
+                            }};
                         }}
+                    }}
+                    const ticker = doc.getElementById('ticker-track');
+                    if (ticker && ticker.children.length) {{
+                        document.getElementById('ticker-track').innerHTML = ticker.innerHTML;
                     }}
                 }})
                 .catch(() => {{}});
@@ -941,6 +1132,13 @@ def build_dashboard_html(markets, world, generated_time_str, indexes=None, rotat
 </body>
 </html>
 """
+
+def write_atomic(path, content):
+    """Replace the file in one step so the display never fetches a partial page."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.replace(tmp, path)
 
 def fetch_and_generate(rotate=90):
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Fetching RSS feeds & market indexes...")
@@ -953,11 +1151,12 @@ def fetch_and_generate(rotate=90):
             except Exception:
                 pass
 
-    markets = [it for it in all_raw if it["category"] == "markets"]
-    world = [it for it in all_raw if it["category"] == "world"]
-
-    markets = deduplicate_and_sort(markets)[:35]
-    world = deduplicate_and_sort(world)[:35]
+    stories = merge_stories(all_raw)
+    markets = select_panel(stories, "markets")
+    world = select_panel(stories, "world")
+    if not markets and not world and os.path.exists(OUTPUT_HTML):
+        print("WARNING: no headlines from any feed; keeping the previous dashboard.")
+        return
 
     indexes = fetch_indexes()
 
@@ -974,12 +1173,10 @@ def fetch_and_generate(rotate=90):
         "world": world
     }
 
-    with open(OUTPUT_JSON, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    write_atomic(OUTPUT_JSON, json.dumps(data, indent=2))
 
     html_content = build_dashboard_html(markets, world, gen_time_str, indexes, rotate=rotate)
-    with open(OUTPUT_HTML, "w", encoding="utf-8") as f:
-        f.write(html_content)
+    write_atomic(OUTPUT_HTML, html_content)
 
     print(f"Successfully generated {OUTPUT_HTML} ({len(indexes)} indexes, {len(markets)} market, {len(world)} world items, rotate={rotate}deg).")
 

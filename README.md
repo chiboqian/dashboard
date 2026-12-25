@@ -64,8 +64,8 @@ flowchart LR
 * **Features**:
   * **Portrait Layout (800×1280 via CSS 90° rotation)**: Full-width scrolling financial indices ticker at top, with **Markets & Finance** stacked above **World & Geopolitics** (auto-switches to side-by-side columns in `--landscape` mode).
   * Real-time financial indices strip (S&P 500, Dow, Nasdaq, 10Y Yield, DXY, Bitcoin, WTI Crude).
-  * High-priority wire stories and geopolitical dispatches from AP, Reuters, Bloomberg, and CNBC.
-  * Seamless auto-scrolling news track with breaking news banner.
+  * Up to 15 stories per panel from CNBC, WSJ, MarketWatch, BBC, NPR, and Google News, labelled with the actual publisher. Listicles, quote pages, and advice columns are filtered out, and similar stories are merged.
+  * Each panel leads with its most widely covered recent story; both panels glide continuously, and new headlines scroll in without a page reload.
 
 ### 3. Election Night Decision Desk
 * **Launch (Standalone Background)**: `./start_election.sh`
