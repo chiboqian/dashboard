@@ -78,7 +78,7 @@ else
     setsid ./venv/bin/python3 -u ./cast_media.py -d "$DEVICE_NAME" \
         --top "https://dashboard.luna-strategy.com/account_status.html" \
         --bottom "output/usage_report.html" \
-        --ratio 91:9 \
+        --ratio 83:17 \
         --rotate "$ROTATE" > logs/cast_media.log 2>&1 < /dev/null &
 fi
 echo $! > .cast_media.pid

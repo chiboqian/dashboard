@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
+import concurrent.futures
 import html
 import json
 import os
 from datetime import datetime, timedelta, timezone
+
+from market_indexes import fetch_indexes
 
 
 def fmt_local_dt(dt):
@@ -272,6 +275,27 @@ def render_cards_html(metrics):
     return "\n".join(cards)
 
 
+def render_indexes_html(indexes):
+    if not indexes:
+        return ""
+    cards = []
+    for idx in indexes:
+        direction = html.escape(idx.get("direction", "flat"))
+        arrow = html.escape(idx.get("arrow", "―"))
+        symbol = html.escape(idx.get("symbol", ""))
+        cards.append(
+            f"                <div class='index-card {direction}' data-symbol='{symbol}'>"
+            f"<span class='index-name'>{html.escape(idx['name'])}</span>"
+            f"<span class='index-price'>{html.escape(idx['price_str'])}</span>"
+            f"<span class='index-change {direction}'>"
+            f"<span class='index-arrow'>{arrow}</span>"
+            f"<span class='index-delta'>{html.escape(idx['change_str'])} ({html.escape(idx['pct_str'])})</span>"
+            f"</span>"
+            f"</div>"
+        )
+    return "\n".join(cards)
+
+
 def build_reset_summary(resets_meta):
     parts = []
     if resets_meta.get("d1_reset"):
@@ -281,27 +305,60 @@ def build_reset_summary(resets_meta):
     return " · ".join(parts)
 
 
+def write_atomic(path, content):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.replace(tmp, path)
+
+
 def main():
     import argparse
-    parser = argparse.ArgumentParser(description="Generate a Cloudflare usage report.")
+    parser = argparse.ArgumentParser(description="Generate a Cloudflare usage and market indexes report.")
     parser.add_argument("-o", "--output", default="output/usage_report.html", help="Output file path (default: output/usage_report.html)")
     parser.add_argument("-q", "--quiet", action="store_true", help="Do not print to console")
     parser.add_argument("--no-file", action="store_true", help="Do not save the report to a file")
     args = parser.parse_args()
 
     if not args.quiet:
-        print("Fetching Cloudflare usage data...\n")
+        print("Fetching Cloudflare usage and market index quotes...\n")
 
-    metrics, resets_meta = get_cloudflare_usage()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        cf_fut = executor.submit(get_cloudflare_usage)
+        idx_fut = executor.submit(fetch_indexes)
+        metrics, resets_meta = cf_fut.result()
+        indexes = idx_fut.result()
+
+    output_file = args.output
+    if output_file == "usage_report.txt":
+        output_file = "output/usage_report.html"
+    out_dir = os.path.dirname(output_file)
+    data_file = os.path.join(out_dir if out_dir else ".", "usage_data.json")
+
+    if not metrics and os.path.exists(data_file):
+        try:
+            with open(data_file, "r", encoding="utf-8") as f:
+                prev = json.load(f)
+            if isinstance(prev.get("metrics"), list) and prev["metrics"]:
+                metrics = prev["metrics"]
+            if not resets_meta and prev.get("reset_summary"):
+                resets_meta["_cached_summary"] = prev["reset_summary"]
+        except Exception:
+            pass
+
     fetch_time = fmt_local_dt(datetime.now().astimezone())
-    reset_summary = build_reset_summary(resets_meta)
+    reset_summary = resets_meta.get("_cached_summary") or build_reset_summary(resets_meta)
     cols = max(len(metrics), 1) if metrics else 6
     cards_html = render_cards_html(metrics)
+    indexes_cards = render_indexes_html(indexes)
+    ticker_duration = max(40, round(len(indexes) * 4.5)) if indexes else 90
+    indices_bar_style = "" if indexes else " style='display: none;'"
 
     payload = {
         "fetch_time": fetch_time,
         "reset_summary": reset_summary,
         "metrics": metrics,
+        "indexes": indexes,
     }
 
     report_text = f"""<!DOCTYPE html>
@@ -329,11 +386,19 @@ def main():
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Consolas, monospace;
             overflow: hidden;
         }}
-        .shell {{
+        .page {{
             display: flex;
             flex-direction: column;
             width: 100%;
             height: 100%;
+            overflow: hidden;
+        }}
+        .shell {{
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            flex: 1 1 auto;
+            min-height: 0;
             padding: 6px 14px 8px 14px;
             gap: 6px;
         }}
@@ -352,21 +417,21 @@ def main():
             min-width: 0;
         }}
         .title {{
-            font-size: clamp(11px, 1.05vw, 15px);
+            font-size: clamp(14px, 1.3vw, 18px);
             font-weight: 700;
             letter-spacing: 0.08em;
             color: var(--accent);
             white-space: nowrap;
         }}
         .resets {{
-            font-size: clamp(10px, 0.9vw, 13px);
+            font-size: clamp(12px, 1.1vw, 15px);
             color: var(--muted);
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }}
         .updated {{
-            font-size: clamp(10px, 0.9vw, 13px);
+            font-size: clamp(12px, 1.1vw, 15px);
             color: var(--muted);
             font-variant-numeric: tabular-nums;
             white-space: nowrap;
@@ -406,17 +471,17 @@ def main():
             min-width: 0;
         }}
         .card-label {{
-            font-size: clamp(10px, 0.95vw, 14px);
-            font-weight: 600;
+            font-size: clamp(13px, 1.15vw, 17px);
+            font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.04em;
-            color: #cbd5e1;
+            color: #e2e8f0;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }}
         .card-tag {{
-            font-size: clamp(9px, 0.72vw, 11px);
+            font-size: clamp(11px, 0.9vw, 13px);
             color: var(--muted);
             white-space: nowrap;
             overflow: hidden;
@@ -433,14 +498,14 @@ def main():
             min-width: 0;
         }}
         .card-pct {{
-            font-size: clamp(18px, min(2.0vw, 22vh), 30px);
-            font-weight: 700;
+            font-size: clamp(22px, min(2.4vw, 24vh), 34px);
+            font-weight: 800;
             line-height: 1.05;
             white-space: nowrap;
         }}
         .card-detail {{
-            font-size: clamp(10px, 0.85vw, 13px);
-            color: var(--muted);
+            font-size: clamp(12.5px, 1.05vw, 15px);
+            color: #cbd5e1;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
@@ -467,85 +532,321 @@ def main():
         .level-warn .bar-fill {{ background: var(--warn); }}
         .level-crit .bar-fill {{ background: var(--crit); }}
 
+        /* Market Indexes Scrolling Ticker Strip */
+        @keyframes pulse {{
+            0% {{ transform: scale(0.95); opacity: 0.7; }}
+            50% {{ transform: scale(1.15); opacity: 1; }}
+            100% {{ transform: scale(0.95); opacity: 0.7; }}
+        }}
+        @keyframes ticker-slide {{
+            0% {{ transform: translate3d(0, 0, 0); }}
+            100% {{ transform: translate3d(-50%, 0, 0); }}
+        }}
+        .indices-bar {{
+            display: flex;
+            align-items: center;
+            background: #090d16;
+            border-top: 1px solid var(--border);
+            height: 50px;
+            flex: 0 0 auto;
+            overflow: hidden;
+            position: relative;
+        }}
+        .ticker-header-badge {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: #0f172a;
+            border-right: 2px solid #1a2234;
+            padding: 0 16px;
+            height: 100%;
+            font-size: 15px;
+            font-weight: 800;
+            letter-spacing: 1.4px;
+            color: #38bdf8;
+            text-transform: uppercase;
+            flex-shrink: 0;
+            z-index: 10;
+            box-shadow: 4px 0 12px rgba(0, 0, 0, 0.4);
+        }}
+        .badge-dot {{
+            width: 9px;
+            height: 9px;
+            background: #10b981;
+            border-radius: 50%;
+            box-shadow: 0 0 8px #10b981;
+            animation: pulse 1.5s infinite;
+        }}
+        .ticker-viewport {{
+            flex: 1;
+            overflow: hidden;
+            position: relative;
+            display: flex;
+            align-items: center;
+            height: 100%;
+            mask-image: linear-gradient(to right, transparent, black 16px, black calc(100% - 16px), transparent);
+            -webkit-mask-image: linear-gradient(to right, transparent, black 16px, black calc(100% - 16px), transparent);
+        }}
+        .ticker-track {{
+            display: flex;
+            align-items: center;
+            width: max-content;
+            animation: ticker-slide {ticker_duration}s linear infinite;
+            will-change: transform;
+        }}
+        .ticker-viewport:hover .ticker-track,
+        .ticker-viewport:active .ticker-track {{
+            animation-play-state: paused;
+        }}
+        .index-card {{
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            background: rgba(15, 23, 42, 0.75);
+            border: 1px solid rgba(38, 51, 74, 0.95);
+            border-radius: 7px;
+            padding: 5px 14px;
+            margin-right: 12px;
+            white-space: nowrap;
+            user-select: none;
+        }}
+        .index-name {{
+            font-size: 15.5px;
+            font-weight: 800;
+            letter-spacing: 0.5px;
+            color: #cbd5e1;
+            text-transform: uppercase;
+        }}
+        .index-price {{
+            font-family: "SF Mono", Monaco, Consolas, monospace;
+            font-size: 18.5px;
+            font-weight: 700;
+            color: #f8fafc;
+            letter-spacing: 0.2px;
+        }}
+        .index-change {{
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-family: "SF Mono", Monaco, Consolas, monospace;
+            font-size: 16.5px;
+            font-weight: 700;
+        }}
+        .index-change.up {{ color: #10b981; }}
+        .index-change.down {{ color: #f43f5e; }}
+        .index-change.flat {{ color: #94a3b8; }}
+        .index-arrow {{
+            font-size: 13.5px;
+            line-height: 1;
+        }}
+
         /* Portrait width (e.g. 800px rotated portrait display: 3x2 card grid) */
         @media (max-width: 1000px) {{
             .grid {{ grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }}
         }}
 
-        /* Ultra-compact bottom bar (e.g. 800x115 portrait 91:9 or 1280x72 landscape 91:9) */
-        @media (max-height: 145px) {{
-            .shell {{ padding: 4px 10px 5px 10px; gap: 4px; }}
-            .header-bar {{ min-height: 14px; gap: 8px; }}
-            .title {{ font-size: 11px; }}
-            .resets, .updated {{ font-size: 10px; }}
-            .grid {{ gap: 5px; }}
-            .card {{ padding: 4px 8px; gap: 4px; border-radius: 5px; }}
-            .card-body {{ flex-direction: row; align-items: baseline; justify-content: space-between; gap: 6px; }}
+        /* Compact bottom strip (e.g. 800x217 portrait 83:17 or 1280x136 landscape 83:17) */
+        @media (max-height: 250px) {{
+            .shell {{ padding: 5px 10px 6px 10px; gap: 5px; }}
+            .header-bar {{ min-height: 19px; gap: 10px; }}
+            .title {{ font-size: 15px; }}
+            .resets, .updated {{ font-size: 13px; }}
+            .grid {{ gap: 6px; }}
+            .card {{ padding: 5px 10px; gap: 4px; border-radius: 6px; }}
+            .card-body {{
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) auto;
+                grid-template-rows: auto auto;
+                column-gap: 8px;
+                row-gap: 1px;
+                align-items: center;
+            }}
+            .card-top, .card-mid {{ display: contents; }}
             .card-tag {{ display: none; }}
-            .card-mid {{ flex-direction: row; justify-content: flex-end; gap: 6px; flex: 0 1 auto; }}
-            .card-label {{ font-size: 11px; letter-spacing: 0.03em; }}
-            .card-detail {{ font-size: 10px; }}
-            .card-pct {{ font-size: 14px; line-height: 1; }}
-            .bar-track {{ height: 4px; }}
+            .card-label {{
+                grid-column: 1;
+                grid-row: 1;
+                align-self: end;
+                font-size: 14.5px;
+                font-weight: 700;
+                letter-spacing: 0.03em;
+                line-height: 1.2;
+            }}
+            .card-detail {{
+                grid-column: 1;
+                grid-row: 2;
+                align-self: start;
+                font-size: 13px;
+                font-weight: 500;
+                color: #94a3b8;
+                line-height: 1.2;
+            }}
+            .card-pct {{
+                grid-column: 2;
+                grid-row: 1 / span 2;
+                align-self: center;
+                font-size: 22px;
+                font-weight: 800;
+                line-height: 1;
+                font-variant-numeric: tabular-nums;
+            }}
+            .bar-track {{ height: 5px; }}
+            .indices-bar {{ height: 48px; }}
+            .index-name {{ font-size: 15px; }}
+            .index-price {{ font-size: 18px; }}
+            .index-change {{ font-size: 16px; }}
+        }}
+
+        /* Landscape bottom strip (e.g. 1280x136 landscape 83:17) */
+        @media (max-height: 155px) {{
+            .shell {{ padding: 4px 10px 5px 10px; gap: 4px; }}
+            .header-bar {{ min-height: 17px; }}
+            .title {{ font-size: 13.5px; }}
+            .resets, .updated {{ font-size: 12px; }}
+            .card {{ padding: 4px 9px; gap: 4px; }}
+            .card-label {{ font-size: 13.5px; }}
+            .card-detail {{ font-size: 12px; }}
+            .card-pct {{ font-size: 20px; }}
+            .indices-bar {{ height: 44px; }}
+            .ticker-header-badge {{ padding: 0 14px; font-size: 14px; }}
+            .index-card {{ padding: 4px 12px; margin-right: 10px; gap: 9px; }}
+            .index-name {{ font-size: 14px; }}
+            .index-price {{ font-size: 16.5px; }}
+            .index-change {{ font-size: 15px; }}
         }}
 
         /* Square or narrow/tall panes (e.g. --video split or standalone window: 2x3 card grid) */
-        @media (max-aspect-ratio: 2/1) and (min-height: 146px) {{
+        @media (max-aspect-ratio: 2/1) and (min-height: 251px) {{
             .shell {{ padding: 10px 14px; gap: 10px; }}
             .grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 10px; }}
-            .title {{ font-size: clamp(13px, 2.6vw, 20px); }}
-            .resets, .updated {{ font-size: clamp(11px, 1.9vw, 14px); }}
+            .title {{ font-size: clamp(15px, 3.0vw, 22px); }}
+            .resets, .updated {{ font-size: clamp(13px, 2.2vw, 16px); }}
             .card {{ padding: 10px 12px; }}
-            .card-label {{ font-size: clamp(11px, 2.2vw, 15px); }}
-            .card-tag {{ font-size: clamp(10px, 1.7vw, 12px); }}
-            .card-pct {{ font-size: clamp(20px, 4.5vw, 32px); }}
-            .card-detail {{ font-size: clamp(11px, 1.9vw, 14px); }}
+            .card-label {{ font-size: clamp(14px, 2.5vw, 18px); }}
+            .card-tag {{ font-size: clamp(11px, 1.9vw, 14px); }}
+            .card-pct {{ font-size: clamp(24px, 5.0vw, 36px); }}
+            .card-detail {{ font-size: clamp(13px, 2.2vw, 16px); }}
         }}
     </style>
 </head>
 <body>
-    <div class='shell'>
-        <div class='header-bar'>
-            <div class='header-left'>
-                <span class='title'>CLOUDFLARE USAGE</span>
-                <span class='resets' id='cf-resets'>{html.escape(reset_summary)}</span>
+    <div class='page'>
+        <div class='shell'>
+            <div class='header-bar'>
+                <div class='header-left'>
+                    <span class='title'>CLOUDFLARE USAGE</span>
+                    <span class='resets' id='cf-resets'>{html.escape(reset_summary)}</span>
+                </div>
+                <div class='updated' id='cf-updated'>Updated {html.escape(fetch_time)}</div>
             </div>
-            <div class='updated' id='cf-updated'>Updated {html.escape(fetch_time)}</div>
-        </div>
-        <div class='grid' id='cf-grid'>
+            <div class='grid' id='cf-grid'>
 {cards_html}
+            </div>
+        </div>
+        <div class='indices-bar' id='indices-bar'{indices_bar_style}>
+            <div class='ticker-header-badge'>
+                <span class='badge-dot'></span>
+                <span>INDEXES</span>
+            </div>
+            <div class='ticker-viewport'>
+                <div class='ticker-track' id='ticker-track'>
+{indexes_cards}
+{indexes_cards}
+                </div>
+            </div>
         </div>
     </div>
     <script>
         function esc(s) {{
             return String(s).replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
         }}
+        function buildIndexCards(indexes) {{
+            return indexes.map(idx => {{
+                const dir = esc(idx.direction || 'flat');
+                const arrow = esc(idx.arrow || '―');
+                const sym = esc(idx.symbol || '');
+                return `<div class='index-card ${{dir}}' data-symbol='${{sym}}'>` +
+                    `<span class='index-name'>${{esc(idx.name)}}</span>` +
+                    `<span class='index-price'>${{esc(idx.price_str)}}</span>` +
+                    `<span class='index-change ${{dir}}'>` +
+                        `<span class='index-arrow'>${{arrow}}</span>` +
+                        `<span class='index-delta'>${{esc(idx.change_str)}} (${{esc(idx.pct_str)}})</span>` +
+                    `</span>` +
+                `</div>`;
+            }}).join('');
+        }}
+        function updateIndexCardEl(cardEl, idx) {{
+            const dir = idx.direction || 'flat';
+            cardEl.className = 'index-card ' + dir;
+            const priceEl = cardEl.querySelector('.index-price');
+            const chgEl = cardEl.querySelector('.index-change');
+            const arrowEl = cardEl.querySelector('.index-arrow');
+            const deltaEl = cardEl.querySelector('.index-delta');
+            if (priceEl) priceEl.textContent = idx.price_str || '';
+            if (chgEl) chgEl.className = 'index-change ' + dir;
+            if (arrowEl) arrowEl.textContent = idx.arrow || '―';
+            if (deltaEl) deltaEl.textContent = `${{idx.change_str || ''}} (${{idx.pct_str || ''}})`;
+        }}
+        function renderIndexes(indexes) {{
+            if (!Array.isArray(indexes) || indexes.length === 0) return;
+            const barEl = document.getElementById('indices-bar');
+            const trackEl = document.getElementById('ticker-track');
+            if (!barEl || !trackEl) return;
+            barEl.style.display = '';
+
+            const cards = trackEl.querySelectorAll('.index-card');
+            const n = indexes.length;
+            let sameOrder = cards.length === n * 2;
+            if (sameOrder) {{
+                for (let i = 0; i < n; i++) {{
+                    if (cards[i].getAttribute('data-symbol') !== String(indexes[i].symbol || '')) {{
+                        sameOrder = false;
+                        break;
+                    }}
+                }}
+            }}
+            if (sameOrder) {{
+                for (let i = 0; i < n; i++) {{
+                    updateIndexCardEl(cards[i], indexes[i]);
+                    updateIndexCardEl(cards[i + n], indexes[i]);
+                }}
+            }} else {{
+                const half = buildIndexCards(indexes);
+                trackEl.innerHTML = half + half;
+                trackEl.style.animationDuration = Math.max(40, Math.round(n * 4.5)) + 's';
+            }}
+        }}
         function renderData(d) {{
-            if (!d || !Array.isArray(d.metrics) || d.metrics.length === 0) return;
-            const resetsEl = document.getElementById('cf-resets');
-            const updatedEl = document.getElementById('cf-updated');
-            const gridEl = document.getElementById('cf-grid');
-            if (resetsEl) resetsEl.textContent = d.reset_summary || '';
-            if (updatedEl) updatedEl.textContent = 'Updated ' + (d.fetch_time || '');
-            if (gridEl) {{
-                gridEl.innerHTML = d.metrics.map(m => {{
-                    const pct = Math.min(Math.max(Number(m.pct) || 0, 0), 100);
-                    const minW = pct > 0 ? ' min-width: 3px;' : '';
-                    return `
-                        <div class='card level-${{esc(m.level || 'ok')}}'>
-                            <div class='card-body'>
-                                <div class='card-top'>
-                                    <span class='card-label'>${{esc(m.label)}}</span>
-                                    <span class='card-tag'>${{esc(m.tag)}}</span>
+            if (!d) return;
+            if (Array.isArray(d.metrics) && d.metrics.length > 0) {{
+                const resetsEl = document.getElementById('cf-resets');
+                const updatedEl = document.getElementById('cf-updated');
+                const gridEl = document.getElementById('cf-grid');
+                if (resetsEl) resetsEl.textContent = d.reset_summary || '';
+                if (updatedEl) updatedEl.textContent = 'Updated ' + (d.fetch_time || '');
+                if (gridEl) {{
+                    gridEl.innerHTML = d.metrics.map(m => {{
+                        const pct = Math.min(Math.max(Number(m.pct) || 0, 0), 100);
+                        const minW = pct > 0 ? ' min-width: 3px;' : '';
+                        return `
+                            <div class='card level-${{esc(m.level || 'ok')}}'>
+                                <div class='card-body'>
+                                    <div class='card-top'>
+                                        <span class='card-label'>${{esc(m.label)}}</span>
+                                        <span class='card-tag'>${{esc(m.tag)}}</span>
+                                    </div>
+                                    <div class='card-mid'>
+                                        <span class='card-detail'>${{esc(m.detail)}}</span>
+                                        <span class='card-pct'>${{esc(m.pct_str)}}</span>
+                                    </div>
                                 </div>
-                                <div class='card-mid'>
-                                    <span class='card-detail'>${{esc(m.detail)}}</span>
-                                    <span class='card-pct'>${{esc(m.pct_str)}}</span>
-                                </div>
-                            </div>
-                            <div class='bar-track'><div class='bar-fill' style='width: ${{pct.toFixed(1)}}%;${{minW}}'></div></div>
-                        </div>`;
-                }}).join('');
+                                <div class='bar-track'><div class='bar-fill' style='width: ${{pct.toFixed(1)}}%;${{minW}}'></div></div>
+                            </div>`;
+                    }}).join('');
+                }}
+            }}
+            if (Array.isArray(d.indexes) && d.indexes.length > 0) {{
+                renderIndexes(d.indexes);
             }}
         }}
         setInterval(() => {{
@@ -559,24 +860,15 @@ def main():
 </html>"""
 
     if not args.quiet:
-        print("HTML report generated successfully.")
+        print(f"HTML report generated successfully ({len(metrics)} Cloudflare metrics, {len(indexes)} market indexes).")
 
     if not args.no_file and args.output:
-        output_file = args.output
-        if output_file == "usage_report.txt":
-            output_file = "output/usage_report.html"
-
-        out_dir = os.path.dirname(output_file)
         if out_dir:
             os.makedirs(out_dir, exist_ok=True)
 
         try:
-            with open(output_file, "w") as f:
-                f.write(report_text + "\n")
-            data_file = os.path.join(out_dir if out_dir else ".", "usage_data.json")
-            with open(data_file, "w") as f:
-                json.dump(payload, f, indent=2)
-                f.write("\n")
+            write_atomic(output_file, report_text + "\n")
+            write_atomic(data_file, json.dumps(payload, indent=2) + "\n")
             if not args.quiet:
                 print(f"\nReport successfully saved to: {output_file}")
         except Exception as e:

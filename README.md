@@ -53,9 +53,9 @@ flowchart LR
 * **Stop**: `./stop_dashboard.sh`
 * **Schedule**: Automated weekdays at 07:00 ET via Dagu.
 * **Layout (Portrait 800×1280 via CSS 90° rotation)**:
-  * **Top Pane (91% height, 800×1163)**: Live Multi-Account Trading Monitor (`https://dashboard.luna-strategy.com/account_status.html`) tracking live equity, cash, buying power, and open positions.
-  * **Bottom Strip (9% height, 800×115)**: Ultra-compact **3×2 Cloudflare Usage Grid** (`output/usage_report.html` + `output/usage_data.json`, auto-switches to 6×1 in `--landscape` mode) updated every 2 minutes by `unified_usage.py` with in-place DOM polling, tracking Cloudflare D1 and R2 operations, storage, and quota resets.
-  * **Optional Video Mode (`--video` / `-v`)**: Uses a 60:40 left/right split with Account Monitor on the left, Cloudflare Usage (2×3 grid) top-right, and Bloomberg TV live stream bottom-right.
+  * **Top Pane (83% height, 800×1061)**: Live Multi-Account Trading Monitor (`https://dashboard.luna-strategy.com/account_status.html`) tracking live equity, cash, buying power, and open positions.
+  * **Bottom Strip (17% height, 800×217)**: **3×2 Cloudflare Usage Grid** above a full-width scrolling **20-Index Market Ticker** (`output/usage_report.html` + `output/usage_data.json`, auto-switches to 6×1 usage row + ticker in `--landscape` mode) updated every 2 minutes by `unified_usage.py` with in-place DOM polling.
+  * **Optional Video Mode (`--video` / `-v`)**: Uses a 60:40 left/right split with Account Monitor on the left, Cloudflare Usage (2×3 grid) + Market Index Ticker top-right, and Bloomberg TV live stream bottom-right.
 
 ### 2. Breaking News Dashboard
 * **Launch**: `./start_news.sh` (portrait 90° default; pass `--landscape` for landscape or `--rotate 270` to flip portrait direction)
@@ -117,8 +117,8 @@ All launcher scripts and cast tools default to `Office Display`, which can be ov
 
 | Action | Command | Notes |
 | :--- | :--- | :--- |
-| **Start Daily Dashboard** | `./start_dashboard.sh` | Portrait (90°): Account Monitor (91%) + Cloudflare 3×2 Strip (9%) |
-| **Start Daily Dashboard (Landscape)** | `./start_dashboard.sh --landscape` | Landscape (0°): Account Monitor (91%) + Cloudflare 6×1 Strip (9%) |
+| **Start Daily Dashboard** | `./start_dashboard.sh` | Portrait (90°): Account Monitor (83%) + Cloudflare 3×2 & Index Ticker (17%) |
+| **Start Daily Dashboard (Landscape)** | `./start_dashboard.sh --landscape` | Landscape (0°): Account Monitor (83%) + Cloudflare 6×1 & Index Ticker (17%) |
 | **Start Daily Dashboard (w/ Video)** | `./start_dashboard.sh --video` | Includes Bloomberg TV bottom-right |
 | **Start News Dashboard** | `./start_news.sh` | Portrait (90°): Markets & World news stacked (`--landscape` for 0°) |
 | **Start Election Dashboard** | `./start_election.sh` | Real-time Decision Desk & BOP board |
@@ -147,7 +147,8 @@ reporting/
 │
 ├── cast_media.py               # Chromecast streaming server, split-screen engine, & watchdog
 ├── ha-catt-fix.js              # CAF receiver keep-alive script for DashCast
-├── unified_usage.py            # Cloudflare D1 & R2 usage collector
+├── market_indexes.py           # Shared Yahoo Finance 20-index quote fetcher & cache
+├── unified_usage.py            # Cloudflare D1 & R2 usage + market index strip generator
 ├── fetch_news.py               # Multi-source RSS & Yahoo Finance news aggregator
 ├── fetch_elections.py          # Real-time Decision Desk aggregator & BOP calculator
 │
